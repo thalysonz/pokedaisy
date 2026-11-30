@@ -1,0 +1,90 @@
+name: Build APK (apply patches)
+
+# Áp mọi file patches/*.patch lên mã nguồn rồi build APK debug (ký bằng debug key, cài được ngay).
+# Tải APK ở: tab Actions -> chọn lần chạy -> mục Artifacts.
+
+on:
+  workflow_dispatch:
+    inputs:
+      patch_dir:
+        description: "Thư mục chứa patch (áp theo thứ tự tên file)"
+        default: "patches"
+      variant:
+        description: "Bản build"
+        type: choice
+        options: [debug, benchmark]
+        default: debug
+  push:
+    branches: [master, main]
+    paths: ["patches/**", ".github/workflows/build-apk.yml"]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      # Giống ci.yml của repo: không lấy Azahar (3DS) cho nhanh.
+      - name: Submodules (mGBA, rcheevos, melonDS, ...)
+        run: git -c submodule.third_party/azahar.update=none submodule update --init --recursive
+
+      - name: Apply patches
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="${{ github.event.inputs.patch_dir || 'patches' }}"
+          shopt -s nullglob
+          files=("$dir"/*.patch "$dir"/*.diff)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::warning::Không có patch nào trong $dir/"
+          fi
+          for p in "${files[@]}"; do
+            echo "=== $p ==="
+            if git apply --reverse --check "$p" 2>/dev/null; then
+              echo "đã áp dụng rồi, bỏ qua"
+            elif git apply --check "$p" 2>/dev/null; then
+              git apply --whitespace=nowarn "$p"
+              echo "OK"
+            else
+              git apply --3way --ignore-whitespace "$p"
+            fi
+          done
+          git status --short
+
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+
+      - name: NDK + CMake (app/build.gradle.kts ghim cac ban nay)
+        run: sdkmanager --install "ndk;28.2.13676358" "cmake;3.22.1" "platforms;android-34"
+
+      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
+        with:
+          validate-wrappers: false
+
+      - name: Build APK
+        run: |
+          chmod +x ./gradlew
+          task=":app:assembleDebug"
+          [ "${{ github.event.inputs.variant }}" = "benchmark" ] && task=":app:assembleBenchmark"
+          ./gradlew "$task" -Ppokedaisy.n3ds=false --stacktrace
+
+      - name: Collect APK
+        run: |
+          mkdir -p out
+          find app/build/outputs/apk -name '*.apk' -exec cp -v {} out/ \;
+          ls -lh out
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: PokeDaisy-apk
+          path: out/*.apk
+          if-no-files-found: error
+          retention-days: 30
