@@ -9,8 +9,8 @@ on:
       variant:
         description: "Bản build"
         type: choice
-        options: [debug, benchmark]
-        default: debug
+        options: [release, debug, benchmark]
+        default: release
   push:
     branches: [master, main]
     paths-ignore: ["**.md"]
@@ -71,11 +71,40 @@ jobs:
         with:
           validate-wrappers: false
 
+      - name: Signing key
+        if: github.event.inputs.variant != 'debug' && github.event.inputs.variant != 'benchmark'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            alias="$KEY_ALIAS"; spass="$KEYSTORE_PASSWORD"; kpass="$KEY_PASSWORD"
+          else
+            alias=pokedaisy; spass=$(openssl rand -hex 12); kpass=$spass
+            keytool -genkeypair -keystore "$RUNNER_TEMP/release.jks" -alias "$alias" \
+              -keyalg RSA -keysize 2048 -validity 36500 \
+              -storepass "$spass" -keypass "$kpass" -dname "CN=PokeDaisy"
+          fi
+          cat > keystore.properties <<EOT
+          storeFile=$RUNNER_TEMP/release.jks
+          storePassword=$spass
+          keyAlias=$alias
+          keyPassword=$kpass
+          EOT
+          sed -i 's/^ *//' keystore.properties
+
       - name: Build APK
         run: |
           chmod +x ./gradlew
-          task=":app:assembleDebug"
-          [ "${{ github.event.inputs.variant }}" = "benchmark" ] && task=":app:assembleBenchmark"
+          case "${{ github.event.inputs.variant }}" in
+            debug) task=":app:assembleDebug" ;;
+            benchmark) task=":app:assembleBenchmark" ;;
+            *) task=":app:assembleRelease" ;;
+          esac
           ./gradlew "$task" -Ppokedaisy.n3ds=false --stacktrace
 
       - name: Collect APK
