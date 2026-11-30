@@ -1,0 +1,151 @@
+diff --git a/app/src/main/kotlin/com/pokedaisy/app/LibraryActivity.kt b/app/src/main/kotlin/com/pokedaisy/app/LibraryActivity.kt
+index f37b9cd..0dc98df 100644
+--- a/app/src/main/kotlin/com/pokedaisy/app/LibraryActivity.kt
++++ b/app/src/main/kotlin/com/pokedaisy/app/LibraryActivity.kt
+@@ -178,6 +178,30 @@ class LibraryActivity : ComponentActivity() {
+         uri?.let { startImport(it, play = false) }
+     }
+ 
++    private val pickBios = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
++        uri?.let(::importBios)
++    }
++
++    private fun importBios(uri: Uri) {
++        if (RomIntake.isOwn(this, uri)) return
++        Thread({
++            val dir = File(AppStorage.root(this), "bios").apply { mkdirs() }
++            val tmp = File(dir, "gba_bios.tmp")
++            val copied = runCatching {
++                contentResolver.openInputStream(uri)!!.use { input ->
++                    tmp.outputStream().use { RomIntake.copyCapped(input, it, GbaBios.SIZE) }
++                }
++                tmp.length() == GbaBios.SIZE
++            }.getOrDefault(false)
++            val out = File(dir, "gba_bios.bin")
++            val done = copied && (tmp.renameTo(out) || runCatching { tmp.copyTo(out, overwrite = true); true }.getOrDefault(false))
++            tmp.delete()
++            runOnUiThread {
++                Toast.makeText(this, if (done) tr("GBA BIOS set") else tr("Not a GBA BIOS (it must be 16 KB)"), Toast.LENGTH_LONG).show()
++            }
++        }, "pokedaisy-bios").apply { isDaemon = true; start() }
++    }
++
+     /** PATCH A ROM: a .bps / .xdelta applied to a ROM the library has (internal for ui-preview). */
+     private val patcherDelegate = lazy {
+         AndroidRomPatches(this) { out ->
+@@ -779,6 +803,7 @@ class LibraryActivity : ComponentActivity() {
+     /** The header's +: one ROM file, a ROMs folder (several can be linked), or the folders linked so far. */
+     private enum class AddChoice(val label: String) {
+         FILE(tk("ADD A ROM FILE")), FOLDER(tk("ADD A ROMS FOLDER")), MANAGE(tk("MANAGE ROMS FOLDERS")), PATCH(tk("PATCH A ROM")),
++        BIOS(tk("SET GBA BIOS")),
+         /** Game kits (FeatureFlags.gameKits): GAME KITS' page, adding one. */
+         KIT(tk("ADD A GAME KIT")),
+     }
+@@ -795,6 +820,7 @@ class LibraryActivity : ComponentActivity() {
+                 Intent(this, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_SCREEN, SettingsActivity.SCREEN_ROMS_FOLDERS),
+             )
+             AddChoice.PATCH -> pickPatch.launch(arrayOf("*/*"))
++            AddChoice.BIOS -> pickBios.launch(arrayOf("*/*"))
+             AddChoice.KIT -> startActivity(
+                 Intent(this, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_SCREEN, SettingsActivity.SCREEN_GAME_KITS),
+             )
+@@ -1919,8 +1945,7 @@ class LibraryActivity : ComponentActivity() {
+             } catch (t: Throwable) {
+                 null
+             } ?: return@Thread
+-            val supported = CompanionSupport.isSupported(pending.tmp)
+-            runOnUiThread { if (supported) finishImport(pending) else pendingImport = pending }
++            runOnUiThread { finishImport(pending) }
+         }, "pokedaisy-import").apply { isDaemon = true; start() }
+     }
+ 
+diff --git a/app/src/main/kotlin/com/pokedaisy/app/RomFolder.kt b/app/src/main/kotlin/com/pokedaisy/app/RomFolder.kt
+index ff7e869..2223b8a 100644
+--- a/app/src/main/kotlin/com/pokedaisy/app/RomFolder.kt
++++ b/app/src/main/kotlin/com/pokedaisy/app/RomFolder.kt
+@@ -54,28 +54,22 @@ object RomFolder {
+         /** Read through a game kit ([CompanionSupport.Verdict.KIT]): supported, its KIT tag ("K"; an official one's "O"). */
+         val kit: Boolean = false,
+         val officialKit: Boolean = false,
++        /** A playable cart (header read only, never hashed): listed with no tag ("G"). */
++        val plain: Boolean = false,
+     ) {
+-        val listed get() = supported || partial || tryable || pokemon
++        val listed get() = supported || partial || tryable || pokemon || plain
+     }
+ 
+-    private fun entryOf(size: Long, modified: Long, f: File): Entry {
+-        val e = verdictEntry(size, modified, f)
+-        if (e.kit) return e
+-        val blocked = runCatching { CompanionSupport.listed(f) }.getOrNull() != null
+-        return if (blocked) Entry(size, modified, e.supported, blocked = true) else e
+-    }
++    private fun entryOf(size: Long, modified: Long, f: File): Entry =
++        Entry(size, modified, false, plain = runCatching { playable(f) }.getOrDefault(false))
+ 
+-    private fun verdictEntry(size: Long, modified: Long, f: File): Entry =
+-        when (runCatching { CompanionSupport.verdict(f) }.getOrDefault(CompanionSupport.Verdict.UNSUPPORTED)) {
+-            CompanionSupport.Verdict.SUPPORTED -> Entry(size, modified, true)
+-            CompanionSupport.Verdict.MATCHED -> Entry(size, modified, true, matched = true)
+-            CompanionSupport.Verdict.KIT -> Entry(size, modified, true, kit = true)
+-            CompanionSupport.Verdict.OFFICIAL_KIT -> Entry(size, modified, true, kit = true, officialKit = true)
+-            CompanionSupport.Verdict.PARTIAL -> Entry(size, modified, false, partial = true)
+-            CompanionSupport.Verdict.TRYABLE -> Entry(size, modified, false, tryable = true)
+-            CompanionSupport.Verdict.UNSUPPORTED ->
+-                Entry(size, modified, false, pokemon = runCatching { CompanionSupport.looksPokemon(f) }.getOrDefault(false))
+-        }
++    /** Whether [f] is a game the app can start, by its header only (no hashing): a cart image, or an archive holding one. */
++    private fun playable(f: File): Boolean {
++        val ext = f.extension.lowercase()
++        if (ext in com.pokedaisy.app.n3ds.N3dsCart.EXTENSIONS || ext in com.pokedaisy.app.wii.WiiDisc.EXTENSIONS) return true
++        if (RomArchive.isArchive(f)) return RomArchive.romEntry(f) != null
++        return RomIdentity.looksLikeRom(f)
++    }
+ 
+     /** The library: imported ROMs (`files/roms/`), then the linked folders' supported
+      * ones from the last scan - minus hidden ones ([Prefs.hiddenRoms]) and any whose
+@@ -207,7 +201,7 @@ object RomFolder {
+         return ScanResult(
+             added = fresh.filter { (path, e) -> e.listed && old[path]?.listed != true }.map { File(it.key) },
+             files = fresh.size,
+-            supported = fresh.values.count { it.supported },
++            supported = fresh.values.count { it.supported || it.plain },
+             unreadable = unread,
+         )
+     }
+@@ -234,7 +228,7 @@ object RomFolder {
+ 
+     /** Paths the cache knows the second screen can't read - cheap, never reads a ROM. */
+     fun unsupported(context: Context): Set<String> =
+-        load(context).filterValues { !it.supported && !it.partial }.keys
++        load(context).filterValues { !it.supported && !it.partial && !it.plain }.keys
+ 
+     /** Paths of games on [com.pokedaisy.app.companion.data.BlockedGames]' list - the BLOCKED tag (over NOT SUPPORTED). */
+     fun blocked(context: Context): Set<String> =
+@@ -304,7 +298,7 @@ object RomFolder {
+      * linked before Black was supported stayed out of the library). */
+     private val SUPPORTED = "#supported\t" + Integer.toHexString(
+         // "pokemon": the cache from before unsupported Pokémon games were listed ([Entry.pokemon]) read again once.
+-        (listOf("pokemon") + TelemetrySampler.SUPPORTED_HACK_SHA1S.sorted() + TelemetrySampler.SUPPORTED_GB_SHA1S.sorted() +
++        (listOf("pokemon", "plain") + TelemetrySampler.SUPPORTED_HACK_SHA1S.sorted() + TelemetrySampler.SUPPORTED_GB_SHA1S.sorted() +
+             com.pokedaisy.app.companion.data.RETAIL_DUMPS.map { it.sha1 } +
+             TelemetrySampler.NDS_GAMES.map { (code, rev) -> "$code:$rev" }.sorted() +
+             com.pokedaisy.app.companion.data.OriginHeartGold.V4_0_3_EN_RC8_SHA1).hashCode(),
+@@ -344,7 +338,7 @@ object RomFolder {
+             val oldArchive = p[3] == "N" && RomArchive.isArchive(File(p[0]))
+             p[0] to Entry(
+                 size, modified, p[3] == "1" || p[3] == "M" || p[3] == "B" || p[3] == "K" || p[3] == "O", partial = p[3] == "P", matched = p[3] == "M",
+-                tryable = p[3] == "T", pokemon = p[3] == "N" || p[3] == "Z", legacy = p[3] == "0" || oldArchive,
++                tryable = p[3] == "T", pokemon = p[3] == "N" || p[3] == "Z", legacy = p[3] == "0" || oldArchive, plain = p[3] == "G",
+                 blocked = p[3] == "B" || p[3] == "X", kit = p[3] == "K" || p[3] == "O", officialKit = p[3] == "O",
+             )
+         }.toMap()
+@@ -355,7 +349,7 @@ object RomFolder {
+         val tmp = File(f.parentFile, "${f.name}.tmp")
+         runCatching {
+             tmp.writeText(SUPPORTED + "\n" + BLOCKED + "\n" + entries.entries.joinToString("") { (path, e) ->
+-                "$path\t${e.size}\t${e.modified}\t${if (e.blocked) (if (e.supported) "B" else "X") else if (e.officialKit) "O" else if (e.kit) "K" else if (e.matched) "M" else if (e.supported) "1" else if (e.partial) "P" else if (e.tryable) "T" else if (e.pokemon) (if (RomArchive.isArchive(File(path))) "Z" else "N") else "U"}\n"
++                "$path\t${e.size}\t${e.modified}\t${if (e.blocked) (if (e.supported) "B" else "X") else if (e.officialKit) "O" else if (e.kit) "K" else if (e.matched) "M" else if (e.supported) "1" else if (e.partial) "P" else if (e.tryable) "T" else if (e.plain) "G" else if (e.pokemon) (if (RomArchive.isArchive(File(path))) "Z" else "N") else "U"}\n"
+             })
+             tmp.renameTo(f)
+         }
