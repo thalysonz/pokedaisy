@@ -1,0 +1,52 @@
+diff --git a/shared/src/commonMain/cpp/pk_session.c b/shared/src/commonMain/cpp/pk_session.c
+index 67a5679..0fe3646 100644
+--- a/shared/src/commonMain/cpp/pk_session.c
++++ b/shared/src/commonMain/cpp/pk_session.c
+@@ -264,6 +264,21 @@ struct mCore* pkMainCore(void) {
+ // The player's GBA BIOS file for the next pk_api_init (pk_api_set_bios); empty = mGBA's built-in one.
+ static char pkBiosPath[1024];
+ 
++// Whether the cart's header carries the standard Nintendo logo (bytes 0x04..0x9F): the real BIOS checks it at boot and stops at its
++// logo screen on a cart that fails (a ROM that bypasses the BIOS, like Pokemon Epsilon Emerald, whose logo has one byte changed).
++// Only its CRC32 is kept here, not the logo.
++static bool pk_cart_logo_ok(struct mCore* core) {
++    struct GBA* gba = (struct GBA*) core->board;
++    if (!gba->memory.rom || gba->memory.romSize < 0xA0) return false;
++    const uint8_t* p = (const uint8_t*) gba->memory.rom + 4;
++    uint32_t c = 0xFFFFFFFFu;
++    for (int i = 0; i < 156; i++) {
++        c ^= p[i];
++        for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
++    }
++    return ~c == 0xD0BEB55Eu;
++}
++
+ void pk_api_set_bios(const char* path) {
+     if (path && *path && strlen(path) < sizeof pkBiosPath) {
+         strcpy(pkBiosPath, path);
+@@ -347,10 +362,12 @@ bool pk_api_init(const char* romPath, const char* savePath) {
+ 
+     // The player's own GBA BIOS, when they gave one (gba_bios.bin, exactly 16 KB): mGBA then runs it - its boot logo and
+     // its SWI code - instead of the built-in HLE one. mGBA owns the file from here on (it closes it with the core).
++    bool biosLoaded = false;
+     if (pkBiosPath[0] && pk_is_gba(core)) {
+         struct VFile* bios = VFileOpen(pkBiosPath, O_RDONLY);
+         if (bios && bios->size(bios) == 0x4000) {
+             core->loadBIOS(core, bios, 0);
++            biosLoaded = true;
+             LOGI("GBA BIOS loaded: %s", pkBiosPath);
+         } else {
+             LOGE("GBA BIOS ignored (not a 16 KB file): %s", pkBiosPath);
+@@ -383,6 +400,12 @@ bool pk_api_init(const char* romPath, const char* savePath) {
+     }
+ 
+     core->reset(core);
++    // A game whose cart fails the BIOS's logo check starts at its entry without the BIOS's boot, as the built-in BIOS does; the others
++    // go through the real BIOS's logo first.
++    if (biosLoaded && !pk_cart_logo_ok(core)) {
++        GBASkipBIOS(core->board);
++        LOGI("GBA BIOS: cart logo isn't the standard one, boot skipped");
++    }
+     bool perf = pkPerfOn();
+     pk_idle_detect(core, perf);   // the game's wait for VBlank skipped, not run (pk_perf.h)
+     pk_heal_rtc(core);
