@@ -610,7 +610,7 @@ class LibraryActivity : ComponentActivity() {
         officialKitRoms = RomFolder.officialKits(this)
         // The support window, once its play time has come (back from a game, usually); never on WHAT'S NEW's visit.
         if (!supportAsk && whatsNew == null) {
-            supportAsk = com.pokedaisy.app.companion.SupportAsk.due(prefs.playMillis, prefs.supportAskAt, prefs.supportAskDone)
+            supportAsk = com.pokedaisy.app.companion.SupportAsk.due(prefs.playMillis, prefs.supportAskAt, prefs.supportAskSupporter)
         }
         // RAOfflineProxy runs and the player hasn't said whether to use it (a provider call: off the UI thread).
         if (!raProxyAsk) Thread {
@@ -860,6 +860,17 @@ class LibraryActivity : ComponentActivity() {
                     },
                 )
             }
+            encrypted3ds?.let {
+                OptionConfirm(
+                    title = tk("ENCRYPTED 3DS GAME"),
+                    message = tr("This 3DS game is still encrypted, and PokéDaisy can't play an encrypted copy. Use a decrypted copy of the game (.3ds or .cci)."),
+                    confirmLabel = tk("OK"),
+                    m = m,
+                    onDismiss = { encrypted3ds = null },
+                    onConfirm = { encrypted3ds = null },
+                    cancelLabel = null,
+                )
+            }
             suspectKit?.let { id ->
                 OptionConfirm(
                     title = tk("A GAME KIT STOPPED ITS GAME"),
@@ -1036,14 +1047,16 @@ class LibraryActivity : ComponentActivity() {
                 )
             }
 
-            // The support window, alone: never with an update offer, WHAT'S NEW or setup. A site or NO THANKS ends it;
-            // REMIND ME LATER (or BACK, a tap outside) asks again after 5 more hours of play.
+            // The support window, alone: never with an update offer, WHAT'S NEW or setup. REMIND ME LATER (or BACK, a tap
+            // outside) and a site ask again at the next point of play, NO THANKS at the one after; I ALREADY SUPPORT ends it.
             if (supportShown) {
+                val ask = com.pokedaisy.app.companion.SupportAsk
                 com.pokedaisy.app.companion.ui.SupportWindow(
                     m, small,
-                    onSite = { site -> prefs.supportAskDone = true; supportAsk = false; openUrl(site.url) },
-                    onLater = { prefs.supportAskAt = com.pokedaisy.app.companion.SupportAsk.remindAt(prefs.playMillis); supportAsk = false },
-                    onNoThanks = { prefs.supportAskDone = true; supportAsk = false },
+                    onSite = { site -> prefs.supportAskAt = ask.remindAt(prefs.playMillis); supportAsk = false; openUrl(site.url) },
+                    onLater = { prefs.supportAskAt = ask.remindAt(prefs.playMillis); supportAsk = false },
+                    onNoThanks = { prefs.supportAskAt = ask.noThanksAt(prefs.playMillis); supportAsk = false },
+                    onSupporter = { prefs.supportAskSupporter = true; supportAsk = false },
                 )
             }
 
@@ -1637,6 +1650,8 @@ class LibraryActivity : ComponentActivity() {
      * screen, so the library says why first; a ROM checked and fine, or played anyway. */
     internal var encryptedDs by mutableStateOf<File?>(null)
     private var encryptedDsChecked: String? = null
+    /** A 3DS cart whose contents are still encrypted (N3dsCart.Header.decrypted): it can't play, the library says why. */
+    internal var encrypted3ds by mutableStateOf<File?>(null)
     /** A game kit whose game didn't get going last time (GameKitFiles.takeSuspect): asked whether to turn it off. */
     internal var suspectKit by mutableStateOf<String?>(null)
 
@@ -1673,6 +1688,11 @@ class LibraryActivity : ComponentActivity() {
         }
         // A 3DS cart is never read whole before it starts (no CRC: it's gigabytes); the game screen plays it.
         if (FeatureFlags.n3ds() && rom.extension.lowercase() in com.pokedaisy.app.n3ds.N3dsCart.EXTENSIONS) {
+            // An encrypted dump can't play (no console keys here): say so rather than a game screen that never starts.
+            if (com.pokedaisy.app.n3ds.N3dsCart.header(rom)?.decrypted == false) {
+                encrypted3ds = rom
+                return
+            }
             // A release build downloads the 3DS core on the first 3DS game (NativePacks).
             com.pokedaisy.app.n3ds.N3dsNative.missingPack(this)?.let { askPack(it, tr("3DS GAMES")) { launch(rom) }; return }
             launch(rom)
@@ -2098,7 +2118,7 @@ class LibraryActivity : ComponentActivity() {
     /** Every window over the main screen (pass keys to them, not the launcher). */
     private val libraryDialogOpen
         get() = searching || pickingSort || addMenu || renaming != null || deleting != null || gameInfo != null || coverPickerFor != null ||
-            pendingImport != null || patcher.flow.step != null || texturePack != null || wiiKeysFor != null || encryptedDs != null || packView != null || saveImports.pending != null || saveImports.importing != null || backupPick != null || updates.release != null || crashAsk ||
+            pendingImport != null || patcher.flow.step != null || texturePack != null || wiiKeysFor != null || encryptedDs != null || encrypted3ds != null || packView != null || saveImports.pending != null || saveImports.importing != null || backupPick != null || updates.release != null || crashAsk ||
             (expandIntro && !crashAsk) || customizeIntroShown || battleStyleIntroShown || ssIntroShown || whatsNewShown || supportShown || seasonalShown ||
             raProxyAskShown || saveToolsFor != null
 
