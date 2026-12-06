@@ -48,9 +48,23 @@ object N3dsSaves {
         N3dsCart.POKEMON_MOON_USA to Format(0x40000, 1, 1, true),
     )
 
-    /** Azahar's user folder: its SD card, NAND, config and shader caches. On the shared storage, so a save can be put
-     * in or copied out over USB. */
-    fun root(context: Context): File = File(AppStorage.root(context), "n3ds")
+    /** Azahar's user folder: its SD card, NAND, config and shader caches, at `/sdcard/pokedaisy/n3ds`, outside the
+     * app's own folder so it survives an uninstall and other apps can reach it. Needs All files access (raw paths from
+     * native code); without it, the old place under the app's own folder ([legacyRoot]). */
+    fun root(context: Context): File {
+        val shared = sharedRoot()
+        if (com.pokedaisy.app.StorageAccess.hasAllFilesAccess(context) && runCatching { shared.isDirectory || shared.mkdirs() }.getOrDefault(false)) {
+            return shared
+        }
+        Log.w(TAG, "no All files access or $shared can't be made: 3DS files go to the app's own folder")
+        return legacyRoot(context)
+    }
+
+    /** `/sdcard/pokedaisy/n3ds`. */
+    fun sharedRoot(): File = File(android.os.Environment.getExternalStorageDirectory(), "pokedaisy/n3ds")
+
+    /** The folder 3DS files lived in before: `Android/data/com.pokedaisy.app/files/n3ds`. */
+    fun legacyRoot(context: Context): File = File(AppStorage.root(context), "n3ds")
 
     fun saveFolder(context: Context, titleId: Long): File = saveFolder(root(context), titleId)
 

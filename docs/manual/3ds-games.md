@@ -42,7 +42,7 @@ pictures are prepared for your device. That goes away as you play.
 
 A 3DS game keeps its save in PokeDaisy's files, in the folders the 3DS itself uses on its SD card:
 
-`Android/data/com.pokedaisy.app/files/n3ds/sdmc/Nintendo 3DS/00000000000000000000000000000000/00000000000000000000000000000000/title/00040000/<game>/data/00000001/main`
+`/sdcard/pokedaisy/n3ds/sdmc/Nintendo 3DS/00000000000000000000000000000000/00000000000000000000000000000000/title/00040000/<game>/data/00000001/main`
 
 where `<game>` is the game's own folder name:
 

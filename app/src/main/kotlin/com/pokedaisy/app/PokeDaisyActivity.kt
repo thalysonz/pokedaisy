@@ -4280,6 +4280,17 @@ class PokeDaisyActivity : Activity(), GameSettingsScope {
             showHud(com.pokedaisy.app.companion.i18n.tr("This 3DS game can't start here."))
             return
         }
+        // 3DS files live in /sdcard/pokedaisy/n3ds, which Azahar opens by raw path: All files access first.
+        if (!StorageAccess.hasAllFilesAccess(this)) {
+            android.widget.Toast.makeText(this, com.pokedaisy.app.companion.i18n.tr("3DS games keep their files in /sdcard/pokedaisy/n3ds: allow All files access, then start the game again."),
+                android.widget.Toast.LENGTH_LONG).show()
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) runCatching {
+                startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    android.net.Uri.parse("package:$packageName")))
+            }
+            finish()
+            return
+        }
         when (val ready = com.pokedaisy.app.n3ds.N3dsSaves.prepare(this, header.titleId)) {
             is com.pokedaisy.app.n3ds.N3dsSaves.Ready.Refused -> { startCover.hide(); showHud(ready.reason); return }
             com.pokedaisy.app.n3ds.N3dsSaves.Ready.Ok -> Unit
